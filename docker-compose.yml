@@ -1,0 +1,106 @@
+# docker-compose.yml
+services:
+  # --- Zookeeper ---
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.3.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+
+  # --- Kafka ---
+  kafka:
+    image: confluentinc/cp-kafka:7.3.0
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://host.docker.internal:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # --- PostgreSQL ---
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: crypto
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: mysecretpassword
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d crypto"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # --- Apache Superset ---
+  superset:
+    build: ./superset
+    ports:
+      - "8088:8088"
+    volumes:
+      - superset_home:/app/superset_home
+    environment:
+      SUPERSET_SECRET_KEY: my_super_secret_key
+  # --- Продюсеры ---
+  binance-producer:
+    build: .
+    command: python -m exchanges.binance
+    depends_on:
+      - kafka
+    environment:
+      - KAFKA_BOOTSTRAP=kafka:9092
+
+  coinbase-producer:
+    build: .
+    command: python -m exchanges.coinbase
+    depends_on:
+      - kafka
+    environment:
+      - KAFKA_BOOTSTRAP=kafka:9092
+
+  kraken-producer:
+    build: .
+    command: python -m exchanges.kraken
+    depends_on:
+      - kafka
+    environment:
+      - KAFKA_BOOTSTRAP=kafka:9092
+
+  bybit-producer:
+    build: .
+    command: python -m exchanges.bybit
+    depends_on:
+      - kafka
+    environment:
+      - KAFKA_BOOTSTRAP=kafka:9092
+
+  # --- Kafka → PostgreSQL ---
+  kafka-to-db:
+    build: .
+    command: python -m consumer.to_db
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      - KAFKA_BOOTSTRAP=kafka:9092
+      - DB_HOST=postgres
+      - DB_USER=postgres
+      - DB_PASS=mysecretpassword
+      - DB_NAME=crypto
+
+volumes:
+  postgres_data:
+  superset_home:

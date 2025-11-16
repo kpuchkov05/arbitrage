@@ -1,0 +1,5 @@
+aiokafka
+websockets
+aiohttp
+kafka-python
+psycopg2-binary
