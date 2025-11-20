@@ -1,11 +1,12 @@
-# exchanges/kraken.py
-import asyncio
 import json
 import time
 import random
-import websockets
-from aiokafka import AIOKafkaProducer
+import logging
+import websocket
+from kafka import KafkaProducer
 from conf.settings import KAFKA_BOOTSTRAP, KAFKA_TOPIC, SYMBOLS, KRAKEN_WS
+
+logger = logging.getLogger(__name__)
 
 KRAKEN_SYMBOLS = []
 KRAKEN_SYMBOL_MAP = {}
@@ -22,55 +23,77 @@ for s in SYMBOLS:
     clean_pair = kraken_pair.replace("/", "")
     KRAKEN_SYMBOL_MAP[clean_pair] = s
 
-print(f"🔧 SYMBOLS = {SYMBOLS}")
-print(f"🔧 KRAKEN_SYMBOLS = {KRAKEN_SYMBOLS}")
-print(f"🔧 KRAKEN_SYMBOL_MAP = {KRAKEN_SYMBOL_MAP}")
+logger.info(f"Kraken symbols mapping: {KRAKEN_SYMBOL_MAP}")
 
-async def stream_kraken():
-    producer = AIOKafkaProducer(bootstrap_servers=KAFKA_BOOTSTRAP)
-    await producer.start()
+def kraken_stream():
+    """Синхронная версия Kraken потока"""
+    producer = KafkaProducer(
+        bootstrap_servers=KAFKA_BOOTSTRAP,
+        value_serializer=lambda v: json.dumps(v).encode('utf-8')
+    )
 
-    try:
-        while True:
-            try:
-                async with websockets.connect(
-                    KRAKEN_WS, ping_interval=20, ping_timeout=10, open_timeout=15
-                ) as ws:
-                    subscribe_msg = {
-                        "event": "subscribe",
-                        "pair": KRAKEN_SYMBOLS,
-                        "subscription": {"name": "ticker"},
+    while True:
+        try:
+            def on_message(ws, message):
+                data = json.loads(message)
+                
+                # Пропускаем служебные сообщения
+                if isinstance(data, dict) and data.get("event"):
+                    return
+                    
+                # Обрабатываем тикерные данные
+                if isinstance(data, list) and len(data) > 1 and isinstance(data[1], dict):
+                    ticker = data[1]
+                    raw_pair = data[-1]
+                    clean_pair = raw_pair.replace("/", "")
+                    symbol = KRAKEN_SYMBOL_MAP.get(clean_pair)
+                    
+                    # Пропускаем неизвестные символы
+                    if not symbol:
+                        return
+
+                    standardized = {
+                        "exchange": "kraken",
+                        "symbol": symbol,
+                        "price": float(ticker.get("c", [0])[0]),
+                        "volume": float(ticker.get("v", [0, 0])[1]),
+                        "timestamp": time.time(),
                     }
-                    await ws.send(json.dumps(subscribe_msg))
-                    print(f"✅ Connected to Kraken WS for {KRAKEN_SYMBOLS}")
+                    
+                    producer.send(KAFKA_TOPIC, standardized)
+                    logger.info(f"Kraken: {symbol} - {standardized['price']}")
 
-                    async for msg in ws:
-                        data = json.loads(msg)
-                        if isinstance(data, list) and len(data) > 1 and isinstance(data[1], dict):
-                            ticker = data[1]
-                            raw_pair = data[-1]
-                            clean_pair = raw_pair.replace("/", "")
-                            symbol = KRAKEN_SYMBOL_MAP.get(clean_pair, clean_pair)
+            def on_error(ws, error):
+                logger.error(f"Kraken WebSocket error: {error}")
 
-                            standardized = {
-                                "exchange": "kraken",
-                                "symbol": symbol,
-                                "price": float(ticker.get("c", [0])[0]),
-                                "volume": float(ticker.get("v", [0, 0])[1]),
-                                "timestamp": time.time(),
-                            }
-                            await producer.send_and_wait(
-                                KAFKA_TOPIC, json.dumps(standardized).encode("utf-8")
-                            )
+            def on_close(ws, close_status_code, close_msg):
+                logger.warning("Kraken WebSocket connection closed")
 
-            except Exception as e:
-                print(f"⚠️ Kraken error: {e}")
-                wait = random.uniform(5, 10)
-                print(f"🔁 Reconnecting Kraken in {wait:.1f}s...")
-                await asyncio.sleep(wait)
-    finally:
-        await producer.stop()
+            def on_open(ws):
+                subscribe_msg = {
+                    "event": "subscribe",
+                    "pair": KRAKEN_SYMBOLS,
+                    "subscription": {"name": "ticker"},
+                }
+                ws.send(json.dumps(subscribe_msg))
+                logger.info(f"✅ Connected to Kraken WS for {KRAKEN_SYMBOLS}")
 
+            ws = websocket.WebSocketApp(
+                KRAKEN_WS,
+                on_message=on_message,
+                on_error=on_error,
+                on_close=on_close,
+                on_open=on_open
+            )
+            
+            ws.run_forever()
+
+        except Exception as e:
+            logger.error(f"Kraken error: {e}")
+            wait = random.uniform(5, 10)
+            logger.info(f"Reconnecting Kraken in {wait:.1f}s...")
+            time.sleep(wait)
 
 if __name__ == "__main__":
-    asyncio.run(stream_kraken())
+    logging.basicConfig(level=logging.INFO)
+    kraken_stream()

@@ -1,89 +1,87 @@
 # consumer/to_db.py
 import json
-import time
-from kafka import KafkaConsumer
-import psycopg2
-from psycopg2 import OperationalError
-from psycopg2.extras import execute_values
+import logging
+import asyncio
+from aiokafka import AIOKafkaConsumer
+import asyncpg
 from datetime import datetime
-import os
+from conf.settings import KAFKA_BOOTSTRAP, KAFKA_TOPIC_RAW, DATABASE_URL
 
-# Настройки из переменных окружения
-KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "kafka:9092")
-DB_HOST = os.getenv("DB_HOST", "postgres")
-DB_USER = os.getenv("DB_USER", "postgres")
-DB_PASS = os.getenv("DB_PASS", "mysecretpassword")
-DB_NAME = os.getenv("DB_NAME", "crypto")
+logger = logging.getLogger(__name__)
 
-# --- Повторные попытки подключения к PostgreSQL ---
-conn = None
-for attempt in range(1, 11):
-    try:
-        print(f"🔍 Попытка подключения к PostgreSQL ({attempt}/10)...")
-        conn = psycopg2.connect(
-            host=DB_HOST,
-            database=DB_NAME,
-            user=DB_USER,
-            password=DB_PASS
+async def create_table(conn):
+    """Создаем таблицу если не существует"""
+    await conn.execute('''
+        CREATE TABLE IF NOT EXISTS market_data (
+            id SERIAL PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            exchange TEXT NOT NULL,
+            price DECIMAL(18, 8) NOT NULL,
+            volume DECIMAL(18, 8),
+            timestamp TIMESTAMP NOT NULL,
+            received_at TIMESTAMP DEFAULT NOW()
         )
-        print("✅ Успешное подключение к PostgreSQL")
-        break
-    except OperationalError as e:
-        print(f"⏳ Ошибка подключения: {e}")
-        time.sleep(5)
-else:
-    raise Exception("❌ Не удалось подключиться к PostgreSQL после 10 попыток")
+    ''')
+    logger.info("✅ Table market_data ready")
 
-cur = conn.cursor()
-
-# Создаём таблицу, если не существует
-cur.execute("""
-    CREATE TABLE IF NOT EXISTS marketdata (
-        id SERIAL PRIMARY KEY,
-        symbol TEXT NOT NULL,
-        exchange TEXT NOT NULL,
-        price FLOAT NOT NULL,
-        volume FLOAT,
-        timestamp TIMESTAMP NOT NULL
-    )
-""")
-conn.commit()
-
-# --- Подключение к Kafka ---
-print("🔌 Подключение к Kafka...")
-consumer = KafkaConsumer(
-    'marketdata',
-    bootstrap_servers=KAFKA_BOOTSTRAP,
-    auto_offset_reset='latest',
-    value_deserializer=lambda x: json.loads(x.decode('utf-8'))
-)
-print("✅ Kafka consumer запущен")
-
-# --- Чтение и запись данных ---
-batch = []
-BATCH_SIZE = 100
-
-for msg in consumer:
-    data = msg.value
-    batch.append((
-        data['symbol'],
-        data['exchange'],
-        float(data['price']),
-        float(data.get('volume', 0)),
-        datetime.fromtimestamp(data['timestamp'])
-    ))
+async def save_to_db():
+    """Асинхронная версия сохранения в БД"""
+    logger.info("🔄 Starting DB Writer...")
     
-    if len(batch) >= BATCH_SIZE:
-        try:
-            execute_values(
-                cur,
-                "INSERT INTO marketdata (symbol, exchange, price, volume, timestamp) VALUES %s",
-                batch
-            )
-            conn.commit()
-            print(f"✅ Записано {len(batch)} записей в PostgreSQL")
-            batch = []
-        except Exception as e:
-            print(f"⚠️ Ошибка записи в БД: {e}")
-            conn.rollback()
-            batch = []
+    # Подключаемся к PostgreSQL
+    try:
+        conn = await asyncpg.connect(DATABASE_URL.replace("postgresql://", "postgres://"))
+        await create_table(conn)
+        logger.info("✅ Connected to PostgreSQL")
+    except Exception as e:
+        logger.error(f"❌ PostgreSQL error: {e}")
+        return
+
+    # Подключаемся к Kafka
+    try:
+        consumer = AIOKafkaConsumer(
+            KAFKA_TOPIC_RAW,
+            bootstrap_servers=KAFKA_BOOTSTRAP,
+            value_deserializer=lambda m: json.loads(m.decode('utf-8')),
+            auto_offset_reset='latest',
+            group_id="db-writer",
+            enable_auto_commit=True
+        )
+        await consumer.start()
+        logger.info("✅ Connected to Kafka")
+    except Exception as e:
+        logger.error(f"❌ Kafka error: {e}")
+        return
+
+    logger.info("🎯 DB Writer started and waiting for messages...")
+    
+    # Обрабатываем сообщения
+    try:
+        async for message in consumer:
+            try:
+                data = message.value
+                logger.info(f"📥 Received: {data['symbol']} from {data['exchange']} - {data['price']}")
+                
+                # Вставляем в БД
+                await conn.execute('''
+                    INSERT INTO market_data (symbol, exchange, price, volume, timestamp)
+                    VALUES ($1, $2, $3, $4, $5)
+                ''', data['symbol'], data['exchange'], float(data['price']), 
+                    float(data.get('volume', 0)), datetime.fromtimestamp(data['timestamp']))
+                
+                logger.info(f"💾 Saved: {data['symbol']} from {data['exchange']} - {data['price']:.2f}")
+                
+            except Exception as e:
+                logger.error(f"❌ DB insert error: {e}")
+    except Exception as e:
+        logger.error(f"❌ Kafka consumer error: {e}")
+    finally:
+        await consumer.stop()
+        await conn.close()
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
+    asyncio.run(save_to_db())

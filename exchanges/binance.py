@@ -1,49 +1,74 @@
-# exchanges/binance.py
-import asyncio
 import json
 import time
-import random
-import websockets
-from aiokafka import AIOKafkaProducer
+import logging
+import websocket
+from kafka import KafkaProducer
 from conf.settings import KAFKA_BOOTSTRAP, KAFKA_TOPIC, SYMBOLS, BINANCE_WS
 
+logger = logging.getLogger(__name__)
 
-async def stream_binance(symbol: str):
-    uri = f"{BINANCE_WS}/{symbol.lower()}@trade"
-    producer = AIOKafkaProducer(bootstrap_servers=KAFKA_BOOTSTRAP)
-    await producer.start()
+def binance_stream():
+    """Синхронная версия Binance потока"""
+    producer = KafkaProducer(
+        bootstrap_servers=KAFKA_BOOTSTRAP,
+        value_serializer=lambda v: json.dumps(v).encode('utf-8')
+    )
+    
+    while True:
+        try:
+            def on_message(ws, message):
+                data = json.loads(message)
+                
+                if "data" not in data:
+                    return
+                    
+                ticker = data["data"]
+                if ticker.get("e") != "24hrTicker":
+                    return
 
-    try:
-        while True:
-            try:
-                async with websockets.connect(
-                    uri, ping_interval=20, ping_timeout=10, open_timeout=15
-                ) as ws:
-                    print(f"✅ Connected to Binance WS for {symbol}")
-                    async for msg in ws:
-                        data = json.loads(msg)
-                        standardized = {
-                            "exchange": "binance",
-                            "symbol": symbol,
-                            "price": float(data.get("p", 0)),
-                            "volume": float(data.get("q", 0)),
-                            "timestamp": time.time(),
-                        }
-                        await producer.send_and_wait(
-                            KAFKA_TOPIC, json.dumps(standardized).encode("utf-8")
-                        )
-            except Exception as e:
-                print(f"⚠️ Binance {symbol} error: {e}")
-                wait = random.uniform(3, 8)
-                print(f"🔁 Reconnecting to Binance {symbol} in {wait:.1f}s...")
-                await asyncio.sleep(wait)
-    finally:
-        await producer.stop()
-        
-        
-async def main():
-    await asyncio.gather(*(stream_binance(s) for s in SYMBOLS))
+                standardized = {
+                    "exchange": "binance",
+                    "symbol": ticker["s"],
+                    "price": float(ticker["c"]),
+                    "volume": float(ticker["v"]),
+                    "timestamp": ticker["E"] / 1000.0,
+                }
+                
+                producer.send(KAFKA_TOPIC, standardized)
+                logger.info(f"Binance: {ticker['s']} - {ticker['c']}")
 
+            def on_error(ws, error):
+                logger.error(f"Binance WebSocket error: {error}")
+
+            def on_close(ws, close_status_code, close_msg):
+                logger.warning("Binance WebSocket connection closed")
+                # Переподключаемся через 5 секунд
+                time.sleep(5)
+                binance_stream()
+
+            def on_open(ws):
+                subscribe_msg = {
+                    "method": "SUBSCRIBE",
+                    "params": [f"{s.lower()}@ticker" for s in SYMBOLS],
+                    "id": 1
+                }
+                ws.send(json.dumps(subscribe_msg))
+                logger.info(f"✅ Connected to Binance for {SYMBOLS}")
+
+            ws = websocket.WebSocketApp(
+                BINANCE_WS,
+                on_message=on_message,
+                on_error=on_error,
+                on_close=on_close,
+                on_open=on_open
+            )
+            
+            ws.run_forever()
+            
+        except Exception as e:
+            logger.error(f"Binance error: {e}")
+            time.sleep(10)
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    logging.basicConfig(level=logging.INFO)
+    binance_stream()

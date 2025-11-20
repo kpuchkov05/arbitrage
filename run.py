@@ -1,85 +1,48 @@
-import subprocess
 import time
-import os
-import sys
-from kafka.admin import KafkaAdminClient, NewTopic
-from kafka.errors import TopicAlreadyExistsError
-from conf.settings import KAFKA_BOOTSTRAP, KAFKA_TOPIC
+import logging
+import threading
+from exchanges.binance import binance_stream
+from exchanges.bybit import bybit_stream
+from exchanges.coinbase import coinbase_stream
+from exchanges.kraken import kraken_stream
 
-# Путь к корневой папке проекта
-ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
-# Список сервисов для запуска
-services = [
-    ("Binance", [sys.executable, "-m", "exchanges.binance"]),
-    ("Coinbase", [sys.executable, "-m", "exchanges.coinbase"]),
-    ("Kraken", [sys.executable, "-m", "exchanges.kraken"]),
-    ("Bybit", [sys.executable, "-m", "exchanges.bybit"]),
-    ("Агрегатор", [sys.executable, "-m", "consumer.aggregator"]),
-]
-
-
-def start_kafka():
-    """Запускаем Kafka и Zookeeper через Docker Compose"""
-    print("🐳 Запуск контейнеров Kafka и Zookeeper...")
-    subprocess.run(["docker", "compose", "-f", "docker-compose.kafka.yml", "up", "-d"])
-    print("⏳ Ожидание запуска Kafka (10 секунд)...")
-    time.sleep(10)
-    print("✅ Kafka успешно запущена!\n")
-    
-def create_kafka_topics():
-    """Создаёт основной топик и служебный __consumer_offsets"""
-    admin_client = KafkaAdminClient(bootstrap_servers=KAFKA_BOOTSTRAP)
-    topics = [
-        NewTopic(name=KAFKA_TOPIC, num_partitions=3, replication_factor=1),
-        NewTopic(name="__consumer_offsets", num_partitions=50, replication_factor=1),
-    ]
-    try:
-        admin_client.create_topics(topics, validate_only=False)
-        print(f"✅ Топики '{KAFKA_TOPIC}' и '__consumer_offsets' успешно созданы!")
-    except Exception as e:
-        if "already exists" in str(e).lower():
-            print(f"ℹ️ Топики уже существуют.")
-        else:
-            print(f"⚠️ Ошибка при создании топиков: {e}")
-    finally:
-        admin_client.close()
-
+def run_stream(stream_func, name):
+    """Запуск потока с перезапуском при ошибках"""
+    while True:
+        try:
+            logger.info(f"Starting {name}")
+            stream_func()
+        except Exception as e:
+            logger.error(f"{name} failed: {e}")
+            logger.info(f"Restarting {name} in 10 seconds...")
+            time.sleep(10)
 
 def main():
-    start_kafka()
-    time.sleep(15)
-    create_kafka_topics()
-    time.sleep(3)
-
-    processes = []
+    """Запуск всех потоков в отдельных тредах"""
+    streams = [
+        (binance_stream, "Binance"),
+        (bybit_stream, "Bybit"),
+        (coinbase_stream, "Coinbase"), 
+        (kraken_stream, "Kraken")
+    ]
+    
+    threads = []
+    for stream_func, name in streams:
+        thread = threading.Thread(target=run_stream, args=(stream_func, name))
+        thread.daemon = True
+        thread.start()
+        threads.append(thread)
+        time.sleep(1)  # Небольшая задержка между запусками
+    
+    # Бесконечно ждем
     try:
-        for name, cmd in services:
-            print(f"🚀 Запуск сервиса: {name} ...")
-            p = subprocess.Popen(cmd, cwd=ROOT_DIR)
-            processes.append(p)
-            time.sleep(3)  # небольшая задержка между стартами
-
-        print("\n✅ Все сервисы успешно запущены!")
-        print("📊 Дашборд откроется в браузере автоматически.")
-        print("🟥 Чтобы остановить все процессы, нажмите Ctrl+C.\n")
-
-        # Бесконечный цикл до ручной остановки
         while True:
             time.sleep(1)
-
     except KeyboardInterrupt:
-        print("\n🛑 Остановка всех процессов...")
-        for p in processes:
-            p.terminate()
-
-        print("📦 Остановка контейнеров Kafka и Zookeeper...")
-        subprocess.run(["docker", "compose", "-f", "docker-compose.kafka.yml", "down"])
-
-        print("✅ Все процессы и контейнеры успешно остановлены. До встречи! 👋")
-
+        logger.info("Stopped by user")
 
 if __name__ == "__main__":
-    sys.path.append(ROOT_DIR)
     main()
-
