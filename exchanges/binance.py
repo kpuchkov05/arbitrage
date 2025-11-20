@@ -8,7 +8,6 @@ from conf.settings import KAFKA_BOOTSTRAP, KAFKA_TOPIC, SYMBOLS, BINANCE_WS
 logger = logging.getLogger(__name__)
 
 def binance_stream():
-    """Синхронная версия Binance потока"""
     producer = KafkaProducer(
         bootstrap_servers=KAFKA_BOOTSTRAP,
         value_serializer=lambda v: json.dumps(v).encode('utf-8')
@@ -42,7 +41,6 @@ def binance_stream():
 
             def on_close(ws, close_status_code, close_msg):
                 logger.warning("Binance WebSocket connection closed")
-                # Переподключаемся через 5 секунд
                 time.sleep(5)
                 binance_stream()
 

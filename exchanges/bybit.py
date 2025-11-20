@@ -9,7 +9,6 @@ from conf.settings import KAFKA_BOOTSTRAP, KAFKA_TOPIC, SYMBOLS, BYBIT_WS
 logger = logging.getLogger(__name__)
 
 def bybit_stream():
-    """Синхронная версия Bybit потока"""
     producer = KafkaProducer(
         bootstrap_servers=KAFKA_BOOTSTRAP,
         value_serializer=lambda v: json.dumps(v).encode('utf-8')

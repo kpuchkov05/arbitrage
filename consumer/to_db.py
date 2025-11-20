@@ -10,7 +10,6 @@ from conf.settings import KAFKA_BOOTSTRAP, KAFKA_TOPIC_RAW, DATABASE_URL
 logger = logging.getLogger(__name__)
 
 async def create_table(conn):
-    """Создаем таблицу если не существует"""
     await conn.execute('''
         CREATE TABLE IF NOT EXISTS market_data (
             id SERIAL PRIMARY KEY,
@@ -25,10 +24,8 @@ async def create_table(conn):
     logger.info("✅ Table market_data ready")
 
 async def save_to_db():
-    """Асинхронная версия сохранения в БД"""
     logger.info("🔄 Starting DB Writer...")
     
-    # Подключаемся к PostgreSQL
     try:
         conn = await asyncpg.connect(DATABASE_URL.replace("postgresql://", "postgres://"))
         await create_table(conn)
@@ -37,7 +34,6 @@ async def save_to_db():
         logger.error(f"❌ PostgreSQL error: {e}")
         return
 
-    # Подключаемся к Kafka
     try:
         consumer = AIOKafkaConsumer(
             KAFKA_TOPIC_RAW,
@@ -55,14 +51,12 @@ async def save_to_db():
 
     logger.info("🎯 DB Writer started and waiting for messages...")
     
-    # Обрабатываем сообщения
     try:
         async for message in consumer:
             try:
                 data = message.value
                 logger.info(f"📥 Received: {data['symbol']} from {data['exchange']} - {data['price']}")
                 
-                # Вставляем в БД
                 await conn.execute('''
                     INSERT INTO market_data (symbol, exchange, price, volume, timestamp)
                     VALUES ($1, $2, $3, $4, $5)

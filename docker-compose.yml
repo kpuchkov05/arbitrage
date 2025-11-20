@@ -1,6 +1,5 @@
 # docker-compose.yml
 services:
-  # === ZOOKEEPER ===
   zookeeper:
     image: zookeeper:3.8
     container_name: project-zookeeper
@@ -9,7 +8,6 @@ services:
     networks:
       - project_net
 
-  # === KAFKA ===
   kafka:
     image: confluentinc/cp-kafka:7.4.0
     container_name: project-kafka
@@ -26,7 +24,6 @@ services:
     networks:
       - project_net
 
-  # === POSTGRESQL ===
   postgres:
     image: postgres:15
     container_name: project-postgres
@@ -40,8 +37,6 @@ services:
       - "5432:5432"
     networks:
       - project_net
-  # === SUPERSET ===
-  # УДАЛИТЕ весь сервис superset и ДОБАВЬТЕ:
   grafana:
     image: grafana/grafana:latest
     container_name: project-grafana
@@ -51,14 +46,12 @@ services:
       - GF_SECURITY_ADMIN_PASSWORD=admin123
       - GF_INSTALL_PLUGINS=grafana-clock-panel
     volumes:
-      # Сохраняем дашборды и настройки
       - grafana_storage:/var/lib/grafana
       - grafana_data:/var/lib/grafana/dashboards
     depends_on:
       - postgres
     networks:
       - project_net
-    # === PRODUCERS (Все биржи) ===
   producers:
     build: .
     container_name: project-producers
@@ -80,7 +73,6 @@ services:
     networks:
       - project_net
 
-  # === TO_DB (Сохранение в PostgreSQL) ===
   to_db:
     build: .
     container_name: project-to_db
@@ -108,7 +100,6 @@ services:
     networks:
       - project_net
 
-  # === AGGREGATOR (Арбитражный анализатор) ===
   aggregator:
     build: .
     container_name: project-aggregator

@@ -11,7 +11,6 @@ class SimpleArbitrage:
         self.prices = {}
     
     def check_opportunity(self, data):
-        """Простая проверка арбитража"""
         symbol = data['symbol']
         exchange = data['exchange']
         price = float(data['price'])
@@ -20,8 +19,6 @@ class SimpleArbitrage:
             self.prices[symbol] = {}
         
         self.prices[symbol][exchange] = price
-        
-        # Нужно минимум 2 биржи
         if len(self.prices[symbol]) >= 2:
             prices = list(self.prices[symbol].values())
             spread = (max(prices) - min(prices)) / min(prices) * 100
@@ -37,7 +34,6 @@ class SimpleArbitrage:
         return None
 
 async def find_arbitrage():
-    """Поиск арбитражных возможностей"""
     arbitrage = SimpleArbitrage()
     
     consumer = AIOKafkaConsumer(

@@ -12,7 +12,6 @@ logger = logging.getLogger(__name__)
 COINBASE_SYMBOLS = [s.replace("USDT", "-USD") for s in SYMBOLS]
 
 def coinbase_stream():
-    """Синхронная версия Coinbase потока"""
     producer = KafkaProducer(
         bootstrap_servers=KAFKA_BOOTSTRAP,
         value_serializer=lambda v: json.dumps(v).encode('utf-8')

@@ -26,7 +26,6 @@ for s in SYMBOLS:
 logger.info(f"Kraken symbols mapping: {KRAKEN_SYMBOL_MAP}")
 
 def kraken_stream():
-    """Синхронная версия Kraken потока"""
     producer = KafkaProducer(
         bootstrap_servers=KAFKA_BOOTSTRAP,
         value_serializer=lambda v: json.dumps(v).encode('utf-8')
@@ -37,18 +36,15 @@ def kraken_stream():
             def on_message(ws, message):
                 data = json.loads(message)
                 
-                # Пропускаем служебные сообщения
                 if isinstance(data, dict) and data.get("event"):
                     return
                     
-                # Обрабатываем тикерные данные
                 if isinstance(data, list) and len(data) > 1 and isinstance(data[1], dict):
                     ticker = data[1]
                     raw_pair = data[-1]
                     clean_pair = raw_pair.replace("/", "")
                     symbol = KRAKEN_SYMBOL_MAP.get(clean_pair)
                     
-                    # Пропускаем неизвестные символы
                     if not symbol:
                         return
 

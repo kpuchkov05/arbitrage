@@ -10,7 +10,6 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 def run_stream(stream_func, name):
-    """Запуск потока с перезапуском при ошибках"""
     while True:
         try:
             logger.info(f"Starting {name}")
@@ -21,7 +20,6 @@ def run_stream(stream_func, name):
             time.sleep(10)
 
 def main():
-    """Запуск всех потоков в отдельных тредах"""
     streams = [
         (binance_stream, "Binance"),
         (bybit_stream, "Bybit"),
@@ -35,9 +33,8 @@ def main():
         thread.daemon = True
         thread.start()
         threads.append(thread)
-        time.sleep(1)  # Небольшая задержка между запусками
+        time.sleep(1)
     
-    # Бесконечно ждем
     try:
         while True:
             time.sleep(1)
